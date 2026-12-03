@@ -38,7 +38,7 @@ inputs:
     default: "true"
 outputs:
   forced:
-    description: "`true` if the push was not a fast-forward, `false` if nothing was posted."
+    description: "`true` if the push was not a fast-forward, `false` if it was."
     value: ${{ steps.run.outputs.forced }}
   comment-url:
     description: URL of the posted comment, when one was posted.
