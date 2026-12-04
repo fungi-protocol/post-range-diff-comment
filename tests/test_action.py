@@ -257,6 +257,31 @@ esac
         self.run_action(comments=[comment("OTHER", "2999-01-01T00:00:00Z")])
         self.assertFalse((self.root / "stub" / "deleted").exists())
 
+    def rebase_unchanged(self):
+        self.git("checkout", "-q", "main")
+        self.commit("other\n", "advance base", path="other")
+        self.git("checkout", "-q", "old")
+        self.git("rebase", "-q", "main")
+        self.after = self.git("rev-parse", "HEAD")
+
+    def test_an_unchanged_series_is_not_posted(self):
+        self.rebase_unchanged()
+        self.run_action(comments=[], posts=False)
+        self.assertEqual((self.root / "stub" / "comments").read_text(), "")
+
+    def test_skip_unchanged_false_posts_it(self):
+        self.rebase_unchanged()
+        self.run_action(comments=[], skip_unchanged="false")
+
+    def test_a_reordered_series_is_posted(self):
+        self.git("checkout", "-q", "old")
+        self.commit("one\n", "first", path="one")
+        self.before = self.commit("two\n", "second", path="two")
+        self.git("checkout", "-q", "-B", "topic", "old~2")
+        self.git("cherry-pick", "old", "old~1")
+        self.after = self.git("rev-parse", "HEAD")
+        self.run_action(comments=[])
+
     def test_wrap_width_reaches_the_comment(self):
         self.after = self.commit("old\n" + "x" * 40 + "\n", "change", amend=True)
         out = self.run_action(wrap_width="20")

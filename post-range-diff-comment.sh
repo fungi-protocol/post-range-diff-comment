@@ -12,6 +12,7 @@
 #   POST_COMMENT       "false" to render without posting
 #   HIDE_AFTER_DAYS    hide earlier range-diff comments at least this old
 #   WRAP_WIDTH         optional, hard wrap interdiff lines longer than this
+#   SKIP_UNCHANGED     "false" to post even when every commit is unchanged
 set -euo pipefail
 
 : "${BEFORE:?}" "${AFTER:?}" "${BASE_REF:?}" "${PR_NUMBER:?}"
@@ -110,6 +111,18 @@ WRAP_WIDTH='' render 1000000 >>"$SUMMARY"
 
 if [[ ${POST_COMMENT:-true} == false ]]; then
   cat "$WORK/comment.md"
+  exit 0
+fi
+
+# A rebase that changes no commit, as restacking onto a rewritten parent,
+# leaves only the base moved, which the force push event already shows.
+# That event does not show a new order, so an unchanged commit that moved
+# counts as changed.
+if [[ ${SKIP_UNCHANGED:-true} != false ]] &&
+  ! awk '/^ ? ? ?[0-9-]+: +[0-9a-f-]+ +[=!<>] / &&
+      ($3 != "=" || $1 != $4) { found = 1 } END { exit !found }' \
+    "$WORK/range-diff.txt"; then
+  echo "::notice::every commit is unchanged; not posting"
   exit 0
 fi
 
