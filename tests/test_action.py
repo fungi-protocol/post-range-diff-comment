@@ -56,19 +56,35 @@ class ActionTest(unittest.TestCase):
         comments=None,
         post_fails=False,
         wrap_width="",
+        skip_unchanged="true",
+        racer=None,
+        racer_last=False,
+        hide_after_days="3",
+        posts=None,
+        delete_fails=False,
     ):
         # Stands in for GitHub: the old tips of the base branch, the comments
-        # of the pull request, and a record of the ones it was asked to hide.
+        # of the pull request, a record of the ones it was asked to hide or
+        # delete, and a racer that posts the same push first, or right after.
         stub = self.root / "stub"
         stub.mkdir()
         (stub / "comments").write_text(
             "".join(json.dumps(c) + "\n" for c in comments or ())
         )
-        post = "exit 1" if post_fails else f"echo NEW {COMMENT_URL}"
+        (stub / "racer").write_text(json.dumps(racer) + "\n" if racer else "")
+        (stub / "new").write_text(json.dumps(self.same_push("NEW")) + "\n")
+        order = ("new", "racer") if racer_last else ("racer", "new")
+        files = " ".join(f'"{stub}/{name}"' for name in order)
+        post = (
+            "exit 1"
+            if post_fails
+            else f'cat {files} >>"{stub}/comments"; echo NEW {COMMENT_URL}'
+        )
         gh = stub / "gh"
         gh.write_text(f"""#!/bin/sh
 case "$*" in
 *minimizeComment*) echo "$*" >>"{stub}/hidden" ;;
+*deleteIssueComment*) echo "$*" >>"{stub}/deleted"{"; exit 1" if delete_fails else ""} ;;
 *graphql*) cat "{stub}/comments" ;;
 */activity*) printf '%s\\n' {" ".join(rewound)} ;;
 *) {post} ;;
@@ -99,8 +115,9 @@ esac
             GITHUB_STEP_SUMMARY=str(summary),
             POST_COMMENT=str(posting).lower(),
             GH_TOKEN="token",
-            HIDE_AFTER_DAYS="3",
+            HIDE_AFTER_DAYS=hide_after_days,
             WRAP_WIDTH=wrap_width,
+            SKIP_UNCHANGED=skip_unchanged,
             PATH=f"{stub}{os.pathsep}{os.environ['PATH']}",
         )
         command = (
@@ -119,7 +136,9 @@ esac
         )
         self.assertEqual(result.returncode, int(post_fails), result.stderr)
         self.assertTrue(output.exists(), result.stderr)
-        posted = f"comment-url={COMMENT_URL}\n" if posting and not post_fails else ""
+        if posts is None:
+            posts = posting and not post_fails
+        posted = f"comment-url={COMMENT_URL}\n" if posts else ""
         self.assertEqual(output.read_text(), f"forced={str(forced).lower()}\n{posted}")
         if not forced:
             self.assertFalse(summary.exists())
@@ -130,6 +149,13 @@ esac
             if not wrap_width:
                 self.assertTrue(result.stdout.endswith(summary.read_text()))
         return result.stdout
+
+    def same_push(self, node_id):
+        return comment(
+            node_id,
+            "2999-01-01T00:00:00Z",
+            body=f"<!-- post-range-diff-comment before={self.before} after={self.after} -->",
+        )
 
     def test_force_push_full_checkout(self):
         out = self.run_action()
@@ -191,6 +217,45 @@ esac
         old = comment("OLD", "2000-01-01T00:00:00Z")
         self.run_action(comments=[old], post_fails=True)
         self.assertFalse((self.root / "stub" / "hidden").exists())
+
+    def test_a_push_already_posted_is_not_posted_again(self):
+        self.run_action(comments=[self.same_push("FIRST")], posts=False)
+        comments = (self.root / "stub" / "comments").read_text()
+        self.assertNotIn('"NEW"', comments)
+
+    def test_the_later_of_two_racing_posts_is_deleted(self):
+        self.run_action(comments=[], racer=self.same_push("FIRST"), posts=False)
+        deleted = (self.root / "stub" / "deleted").read_text()
+        self.assertIn("id=NEW", deleted)
+        self.assertFalse((self.root / "stub" / "hidden").exists())
+
+    def test_a_duplicate_that_cannot_be_deleted_is_hidden(self):
+        self.run_action(
+            comments=[], racer=self.same_push("FIRST"), posts=False, delete_fails=True
+        )
+        hidden = (self.root / "stub" / "hidden").read_text()
+        self.assertIn("id=NEW", hidden)
+        self.assertIn("DUPLICATE", hidden)
+        self.assertNotIn("id=FIRST", hidden)
+
+    def test_a_racing_post_is_left_for_its_run_to_delete(self):
+        later = comment(
+            "LATER",
+            "2000-01-01T00:00:00Z",
+            body=f"<!-- post-range-diff-comment before={self.before} after={self.after} -->",
+            databaseId=10**9,
+        )
+        old = comment("OLD", "2000-01-01T00:00:00Z")
+        self.run_action(
+            comments=[old], racer=later, racer_last=True, hide_after_days="0"
+        )
+        hidden = (self.root / "stub" / "hidden").read_text()
+        self.assertIn("id=OLD", hidden)
+        self.assertNotIn("id=LATER", hidden)
+
+    def test_another_push_does_not_count_as_posted(self):
+        self.run_action(comments=[comment("OTHER", "2999-01-01T00:00:00Z")])
+        self.assertFalse((self.root / "stub" / "deleted").exists())
 
     def test_wrap_width_reaches_the_comment(self):
         self.after = self.commit("old\n" + "x" * 40 + "\n", "change", amend=True)

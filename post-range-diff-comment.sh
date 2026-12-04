@@ -114,24 +114,33 @@ if [[ ${POST_COMMENT:-true} == false ]]; then
 fi
 
 : "${GH_TOKEN:?}"
-hide_outdated() {
-  local ids id
+comments() {
   # shellcheck disable=SC2016
-  ids="$(gh api graphql --paginate \
+  gh api graphql --paginate \
     -f owner="${REPO%/*}" -f name="${REPO#*/}" -F number="$PR_NUMBER" -f query='
       query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
         repository(owner: $owner, name: $name) {
           pullRequest(number: $number) {
             comments(first: 100, after: $endCursor) {
               pageInfo { hasNextPage endCursor }
-              nodes { id body createdAt isMinimized viewerDidAuthor }
+              nodes { id databaseId body createdAt isMinimized viewerDidAuthor }
             }
           }
         }
-      }' --jq '.data.repository.pullRequest.comments.nodes[]' |
-    python3 "$HERE/outdated.py" "$HIDE_AFTER_DAYS")" || return
+      }' --jq '.data.repository.pullRequest.comments.nodes[]'
+}
+same_push() {
+  comments | python3 "$HERE/outdated.py" --push "$BEFORE" "$AFTER"
+}
+# Leaves this push's comments, so a racing run's comment stays visible for
+# that run to delete.
+hide_outdated() {
+  local listed ids own id
+  listed="$(comments)" || return
+  ids="$(python3 "$HERE/outdated.py" "$HIDE_AFTER_DAYS" <<<"$listed")" || return
+  own="$(python3 "$HERE/outdated.py" --push "$BEFORE" "$AFTER" <<<"$listed")" || return
   for id in $ids; do
-    [[ $id == "$1" ]] && continue
+    grep -qx "$id" <<<"$own" && continue
     # shellcheck disable=SC2016
     gh api graphql -f id="$id" -f query='
       mutation($id: ID!) {
@@ -142,6 +151,14 @@ hide_outdated() {
   done
 }
 
+# Pushing a stack at once can fire synchronize twice with the same push.
+if ! earlier="$(same_push)"; then
+  echo "::warning::could not list the comments; posting anyway"
+elif [[ -n $earlier ]]; then
+  echo "::notice::a range-diff for $BEFORE..$AFTER is already posted"
+  exit 0
+fi
+
 if ! posted="$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" \
   -F body=@"$WORK/comment.md" --jq '"\(.node_id) \(.html_url)"')"; then
   echo "::error::could not post the comment; the token needs pull-requests: write" \
@@ -149,10 +166,34 @@ if ! posted="$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" \
   exit 1
 fi
 read -r node_id url <<<"$posted"
+
+# When both runs post, both list the same order and the later comment goes.
+if ids="$(same_push)" && grep -qx "$node_id" <<<"$ids" &&
+  [[ $(head -n1 <<<"$ids") != "$node_id" ]]; then
+  # shellcheck disable=SC2016
+  if gh api graphql -f id="$node_id" -f query='
+    mutation($id: ID!) {
+      deleteIssueComment(input: {id: $id}) { clientMutationId }
+    }' >/dev/null; then
+    echo "::notice::another run posted this range-diff first; deleted $url"
+    exit 0
+  fi
+  # shellcheck disable=SC2016
+  if gh api graphql -f id="$node_id" -f query='
+    mutation($id: ID!) {
+      minimizeComment(input: {subjectId: $id, classifier: DUPLICATE}) {
+        clientMutationId
+      }
+    }' >/dev/null; then
+    echo "::notice::another run posted this range-diff first; hid $url"
+    exit 0
+  fi
+  echo "::warning::could not delete or hide the duplicate $url"
+fi
 echo "comment-url=$url" >>"$OUT"
 echo "posted $url"
 
 # After posting, so a failed post never leaves the old ones hidden.
-if [[ -n ${HIDE_AFTER_DAYS:-} ]] && ! hide_outdated "$node_id"; then
+if [[ -n ${HIDE_AFTER_DAYS:-} ]] && ! hide_outdated; then
   echo "::warning::could not hide the outdated range-diff comments"
 fi
