@@ -31,14 +31,17 @@ inputs:
     description: "Interdiff lines in the comment longer than this are hard wrapped, repeating their diff markers; at least 4, or empty to never wrap."
     default: "120"
   hide-after-days:
-    description: "On a force push, hide as outdated the earlier range-diff comments that are at least this many days old; empty keeps them all."
+    description: "When a range-diff is posted, hide as outdated the earlier ones that are at least this many days old; empty keeps them all."
     default: "3"
+  skip-unchanged:
+    description: "Set to `false` to post even when no commit changed or moved, as when only its base moved."
+    default: "true"
   post-comment:
     description: Set to `false` to render the comment to the log and job summary without posting it.
     default: "true"
 outputs:
   forced:
-    description: "`true` if the push was not a fast-forward, `false` if nothing was posted."
+    description: "`true` if the push was not a fast-forward."
     value: ${{ steps.run.outputs.forced }}
   comment-url:
     description: URL of the posted comment, when one was posted.
@@ -59,4 +62,5 @@ runs:
         POST_COMMENT: ${{ inputs.post-comment }}
         HIDE_AFTER_DAYS: ${{ inputs.hide-after-days }}
         WRAP_WIDTH: ${{ inputs.wrap-width }}
+        SKIP_UNCHANGED: ${{ inputs.skip-unchanged }}
       run: bash "$GITHUB_ACTION_PATH/post-range-diff-comment.sh"
